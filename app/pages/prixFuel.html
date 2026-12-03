@@ -1,10 +1,19 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fr">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Fuel'O'Matic - Prix Fuel</title>
     <link rel="stylesheet" href="/assets/style.css">
+    <style>
+      .filtres { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 12px; }
+      .filtres label { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+      .filtres select, .filtres input { width: auto; min-width: 170px; margin: 0; }
+      .pager { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 10px 0; }
+      .row-pager { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-left: auto; }
+      .diff-neg { color: #00b300; font-weight: bold; }
+      .diff-pos { color: #cc0000; font-weight: bold; }
+    </style>
 </head>
 
 <body>
@@ -12,418 +21,261 @@
 
 
 <main class="container">
-<label for="viewSelector"><strong>Choisir un tableau:</strong></label>
-<select id="viewSelector">
-    <option value="NONE">------------Global------------</option>
-    <option value="globalJour">Différentiel global / jours</option>
-    <option value="globalSemaine">Différentiel global / semaines</option>
-    <option value="NONE">------------Région------------</option>
-    <option value="diffRegionJour">Différenciel Région / jours</option>
-    <option value="diffRegionSemaine">Différentiel Région / semaines</option>
-    <option value="NONE">------------Villes------------</option>
-    <option value="diffJour">Différenciel Villes / jours</option>
-    <option value="diffSemaine">Différentiel Villes / semaines</option>
-    <option value="NONE">-------------Prix-------------</option>
-    <option value="regionJour">Prix Région / Jours</option>
-    <option value="regionSemaine">Prix Région / semaines</option>
-    <option value="jour">Prix / jours</option>
-    <option value="semaine">Prix / semaines</option>
-</select>
+  <div class="filtres panel">
+    <label><strong>Tableau</strong>
+      <select id="fType">
+        <option value="global">Différentiel global</option>
+        <option value="region">Différentiel région</option>
+        <option value="ville">Différentiel ville</option>
+        <option value="prixRegion">Prix bruts région</option>
+        <option value="prix">Prix bruts</option>
+      </select>
+    </label>
+    <label><strong>Période</strong>
+      <select id="fPeriode">
+        <option value="jour">Jours</option>
+        <option value="semaine">Semaines</option>
+        <option value="mois">Mois</option>
+        <option value="annee">Années</option>
+      </select>
+    </label>
+    <label><strong>Région</strong>
+      <select id="fRegion"><option value="">Toutes les régions</option></select>
+    </label>
+    <label><strong>Ville</strong>
+      <select id="fVille"><option value="">Toutes les villes</option></select>
+    </label>
+    <label><strong>Date précise</strong>
+      <input type="date" id="fDate">
+    </label>
+    <label><strong>Recherche</strong>
+      <input type="search" id="fSearch" placeholder="Ville, région, pétrolière…">
+    </label>
+    <button type="button" id="btnReset">Réinitialiser</button>
+  </div>
 
-    <section class="panel">
-        <table id="tbl" class="table">
-            <thead id="tblHead"></thead>
-            <tbody id="tblBody"></tbody>
-      </table>
-    </section>
-  </main>
+  <div class="pager">
+    <button type="button" id="btnOlder">◀ 2 semaines précédentes</button>
+    <button type="button" id="btnNewer">2 semaines suivantes ▶</button>
+    <span id="periodInfo"></span>
+    <div class="row-pager">
+      <span id="rowInfo"></span>
+      <button type="button" id="btnPrevRows">‹ Lignes précédentes</button>
+      <button type="button" id="btnNextRows">Lignes suivantes ›</button>
+    </div>
+  </div>
 
-  <script>
-    const globalJour = {
-        headers: ["Date", "Prix Moyen Harnois", "Diff. Esso", "Diff Petro", "Diff Ultramar", "Diff Irving", "Diff Belisle"],
-        rows: []
+  <section class="panel">
+    <table id="tbl" class="table">
+      <thead id="tblHead"></thead>
+      <tbody id="tblBody"></tbody>
+    </table>
+  </section>
+</main>
+
+<script>
+  const ROWS_PER_PAGE = 100;
+  const STORAGE_KEY = 'prixFuelFiltres';
+  // Dimensions présentes dans chaque type de tableau
+  const HAS_REGION = ['region', 'ville', 'prixRegion', 'prix'];
+  const HAS_VILLE = ['ville', 'prix'];
+  // Libellés des boutons de navigation selon la période
+  const NAV_LABELS = {
+    jour:    ['2 semaines précédentes', '2 semaines suivantes'],
+    semaine: ['2 semaines précédentes', '2 semaines suivantes'],
+    mois:    ['Mois précédent', 'Mois suivant'],
+    annee:   null  // toutes les années sur une seule page: pas de navigation
+  };
+
+  const $ = id => document.getElementById(id);
+  let lieux = [];                // couples { region, ville }
+  let data = { columns: [], rows: [], page: 0, totalPages: 0 };
+  let periodPage = 0;            // 0 = les 2 semaines les plus récentes
+  let rowPage = 0;
+  let requestNo = 0;             // ignore les réponses arrivées en retard
+
+  function escapeHtml(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function foldText(s) { return String(s ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase(); }
+
+  function saveFilters() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        type: $('fType').value, periode: $('fPeriode').value,
+        region: $('fRegion').value, ville: $('fVille').value
+      }));
+    } catch (e) {}
+  }
+
+  function restoreFilters() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; } catch (e) {}
+    const set = (id, value) => {
+      const sel = $(id);
+      if (value && Array.from(sel.options).some(o => o.value === value)) sel.value = value;
     };
-    const globalSemaine = {
-        headers: ["Année", "Semaine", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-        rows: []
+    set('fType', saved.type);
+    set('fPeriode', saved.periode);
+    set('fRegion', saved.region);
+    fillVilles();
+    set('fVille', saved.ville);
+  }
+
+  function fillSelect(sel, values, allLabel) {
+    const current = sel.value;
+    sel.innerHTML = `<option value="">${allLabel}</option>` +
+      values.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+    sel.value = values.includes(current) ? current : '';
+  }
+
+  function uniqueSorted(values) {
+    return Array.from(new Set(values.filter(Boolean))).sort((a, b) => a.localeCompare(b, 'fr'));
+  }
+
+  function fillVilles() {
+    const region = $('fRegion').value;
+    const villes = lieux.filter(l => !region || l.region === region).map(l => l.ville);
+    fillSelect($('fVille'), uniqueSorted(villes), 'Toutes les villes');
+  }
+
+  function updateDisabled() {
+    $('fRegion').disabled = !HAS_REGION.includes($('fType').value);
+    $('fVille').disabled = !HAS_VILLE.includes($('fType').value);
+  }
+
+  async function fetchJson(url) {
+    const res = await fetch(url, { headers: { 'Accept': 'application/json' } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+
+  function updateNavLabels() {
+    const labels = NAV_LABELS[$('fPeriode').value];
+    $('btnOlder').hidden = $('btnNewer').hidden = !labels;
+    if (!labels) return;
+    $('btnOlder').textContent = `◀ ${labels[0]}`;
+    $('btnNewer').textContent = `${labels[1]} ▶`;
+  }
+
+  async function load() {
+    updateDisabled();
+    updateNavLabels();
+    const params = new URLSearchParams({ type: $('fType').value, periode: $('fPeriode').value, page: periodPage });
+    if (!$('fRegion').disabled && $('fRegion').value) params.set('region', $('fRegion').value);
+    if (!$('fVille').disabled && $('fVille').value) params.set('ville', $('fVille').value);
+    if ($('fDate').value) params.set('date', $('fDate').value);
+
+    const myRequest = ++requestNo;
+    $('tblBody').innerHTML = '<tr><td>Chargement…</td></tr>';
+    $('periodInfo').textContent = '';
+    try {
+      const result = await fetchJson('/api/prixFuel/data?' + params);
+      if (myRequest !== requestNo) return;
+      data = result;
+      rowPage = 0;
+      render();
+    } catch (e) {
+      if (myRequest !== requestNo) return;
+      data = { columns: [], rows: [], page: 0, totalPages: 0 };
+      render();
+      $('tblBody').innerHTML = `<tr><td>Erreur de chargement: ${escapeHtml(e.message)}</td></tr>`;
     }
-    const diffJour = {
-        headers: ["Date", "Ville", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-        rows: []
-    }
-    const diffSemaine = {
-        headers: ["Année", "Semaine", "Ville", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-        rows: []
-    }
-    const diffRegionJour = {
-        headers: ["Date", "Région", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-        rows: []
-    }
-    const diffRegionSemaine = {
-        headers: ["Année", "Semaine", "Région", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-        rows: []
-    }
-    const jour = {
-        headers: ["Date", "Pétrolière", "Ville", "PrixMoyen"],
-        rows: []
-    }
-    const semaine = {
-        headers: ["Année", "Semaine", "Pétrolière", "Ville", "PrixMoyen"],
-        rows: []
-    }
-    const regionJour = {
-        headers: ["Date", "Pétrolière", "Région", "PrixMoyen"],
-        rows: []
-    }
-    const regionSemaine = {
-        headers: ["Année", "Semaine", "Pétrolière", "Région", "PrixMoyen"],
-        rows: []
-    }
+  }
 
-    async function loadGlobalJour() {
-        const response = await fetch("api/prixFuel/globalJour");
-        const data = await response.json();
-        
-        //Convert API Data to form
-        const rows = data.map(d =>[
-            d.Date.slice(0, 10), d.Prix_Harnois, d.Diff_Esso, d.Diff_Petro, d.Diff_Ultramar, d.Diff_Irving, d.Diff_Belisle
-        ]);
-
-        //Inject into dataset
-        datasets.globalJour = {
-            headers: ["Date", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-            rows: rows
-        }
-
-        renderTable("globalJour")
-    };
-
-    async function loadGlobalSemaine() {
-        const response = await fetch("api/prixFuel/globalSemaine");
-        const data = await response.json();
-        
-        //Convert API Data to form
-        const rows = data.map(d =>[
-            d.Annee,
-            d.Semaine, 
-            d.Prix_Harnois, 
-            d.Diff_Esso,
-            d.Diff_Petro,
-            d.Diff_Ultramar,
-            d.Diff_Irving,
-            d.Diff_Belisle
-        ]);
-
-        //Inject into dataset
-        datasets.globalSemaine = {
-            headers: ["Année", "Semaine", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-            rows: rows
-        }
-
-        renderTable("globalSemaine")
-    };
-
-    async function loadDiffJour() {
-        const response = await fetch("api/prixFuel/diffJour");
-        const data = await response.json();
-        
-        //Convert API Data to form
-        const rows = data.map(d =>[
-            d.Date.slice(0, 10), d.Ville, d.Prix_Harnois, d.Diff_Esso, d.Diff_Petro, d.Diff_Ultramar, d.Diff_Irving, d.Diff_Belisle
-        ]);
-
-        //Inject into dataset
-        datasets.diffJour = {
-            headers: ["Date", "Ville", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-            rows: rows
-        }
-
-        renderTable("diffJour")
-    };
-
-    async function loadDiffSemaine() {
-        const response = await fetch("api/prixFuel/diffSemaine");
-        const data = await response.json();
-        
-        //Convert API Data to form
-        const rows = data.map(d =>[
-            d.Annee, d.Semaine, d.Ville, d.Prix_Harnois, d.Diff_Esso, d.Diff_Petro, d.Diff_Ultramar, d.Diff_Irving, d.Diff_Belisle
-        ]);
-
-        //Inject into dataset
-        datasets.diffSemaine = {
-            headers: ["Année", "Semaine", "Ville", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-            rows: rows
-        }
-
-        renderTable("diffSemaine")
-    };
-
-    async function loadDiffRegionJour() {
-        const response = await fetch("api/prixFuel/diffRegionJour");
-        const data = await response.json();
-        
-        //Convert API Data to form
-        const rows = data.map(d =>[
-            d.Date.slice(0, 10), d.Region, d.Prix_Harnois, d.Diff_Esso, d.Diff_Petro, d.Diff_Ultramar, d.Diff_Irving, d.Diff_Belisle
-        ]);
-
-        //Inject into dataset
-        datasets.diffRegionJour = {
-            headers: ["Date", "Region", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-            rows: rows
-        }
-
-        renderTable("diffRegionJour")
-    };
-
-    async function loadDiffRegionSemaine() {
-        const response = await fetch("api/prixFuel/diffRegionSemaine");
-        const data = await response.json();
-        
-        //Convert API Data to form
-        const rows = data.map(d =>[
-            d.Annee, d.Semaine, d.Region, d.Prix_Harnois, d.Diff_Esso, d.Diff_Petro, d.Diff_Ultramar, d.Diff_Irving, d.Diff_Belisle
-        ]);
-
-        //Inject into dataset
-        datasets.diffRegionSemaine = {
-            headers: ["Année", "Semaine", "Region", "Prix Moyen Harnois", "Diff. Esso", "Diff. Petro", "Diff. Ultramar", "Diff. Irving", "Diff. Belisle"],
-            rows: rows
-        }
-
-        renderTable("diffRegionSemaine")
-    };
-
-    async function loadJour() {
-        const response = await fetch("api/prixFuel/jour");
-        const data = await response.json();
-        
-        //Convert API Data to form
-        const rows = data.map(d =>[
-            d.Date.slice(0, 10), d.Petroliere, d.Ville, d.PrixMoyen,
-        ]);
-
-        //Inject into dataset
-        datasets.jour = {
-            headers: ["Date", "Pétrolière", "Ville", "PrixMoyen"],
-            rows: rows
-        }
-
-        renderTable("jour")
-    };
-
-    async function loadSemaine() {
-        const response = await fetch("api/prixFuel/semaine");
-        const data = await response.json();
-        
-        //Convert API Data to form
-        const rows = data.map(d =>[
-            d.Annee, d.Semaine, d.Petroliere, d.Ville, d.PrixMoyen,
-            ]);
-
-        //Inject into dataset
-        datasets.semaine = {
-            headers: ["Année", "Semaine", "Pétrolière", "Ville", "PrixMoyen"],
-            rows: rows
-        }
-
-        renderTable("semaine")
-    };
-
-    async function loadRegionJour() {
-    const response = await fetch("api/prixFuel/regionJour");
-    const data = await response.json();
-    
-    //Convert API Data to form
-    const rows = data.map(d =>[
-        d.Date.slice(0, 10), d.Petroliere, d.Region, d.PrixMoyen,
-    ]);
-
-    //Inject into dataset
-    datasets.regionJour = {
-        headers: ["Date", "Pétrolière", "Region", "PrixMoyen"],
-        rows: rows
-    }
-
-    renderTable("regionJour")
-};
-
-    async function loadRegionSemaine() {
-    const response = await fetch("api/prixFuel/regionSemaine");
-    const data = await response.json();
-    
-    //Convert API Data to form
-    const rows = data.map(d =>[
-        d.Annee, d.Semaine, d.Petroliere, d.Region, d.PrixMoyen,
-        ]);
-
-    //Inject into dataset
-    datasets.regionSemaine = {
-        headers: ["Année", "Semaine", "Pétrolière", "Region", "PrixMoyen"],
-        rows: rows
-    }
-
-    renderTable("regionSemaine")
-};
-
-    //Map selection to dataset
-    const datasets = {
-        globalJour,
-        globalSemaine,
-        diffJour,
-        diffSemaine,
-        jour,
-        semaine,
-        diffRegionJour,
-        diffRegionSemaine,
-        regionJour,
-        regionSemaine
-    };
-
-    // Load data for a specific view if not already loaded
-    async function loadDataForView(datasetKey) {
-        const data = datasets[datasetKey];
-        
-        // Only load if rows are empty
-        if (data.rows.length === 0) {
-            switch (datasetKey) {
-                case 'globalJour':
-                    await loadGlobalJour();
-                    break;
-                case 'globalSemaine':
-                    await loadGlobalSemaine();
-                    break;
-                case 'diffJour':
-                    await loadDiffJour();
-                    break;
-                case 'diffSemaine':
-                    await loadDiffSemaine();
-                    break;
-                case 'diffRegionJour':
-                    await loadDiffRegionJour();
-                    break;
-                case 'diffRegionSemaine':
-                    await loadDiffRegionSemaine();
-                    break;
-                case 'jour':
-                    await loadJour();
-                    break;
-                case 'semaine':
-                    await loadSemaine();
-                    break;
-                case 'regionJour':
-                    await loadRegionJour();
-                    break;
-                case 'regionSemaine':
-                    await loadRegionSemaine();
-                    break;
-            }
-        }
-    }
-
-    
-    function escapeHtml(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-
-    function cleanCell(cell) {
-        return (cell === 0 || cell === "0" || cell === null) ? "" : cell;
-    }
-
-    //render dataset into table
-    async function renderTable(datasetKey){
-        await loadDataForView(datasetKey);
-        
-        const data = datasets[datasetKey];
-        const head = document.getElementById("tblHead");
-        const body = document.getElementById("tblBody");
-        const diffFormatingList = ["globalJour", "globalSemaine", "diffJour", "diffSemaine", "diffRegionJour", "diffRegionSemaine"];
-
-        //clear table
-        head.innerHTML = "";
-        body.innerHTML = "";
-
-        //Build header
-        let headerHTML = "<tr>";
-        data.headers.forEach(h => {
-        headerHTML += `<th>${escapeHtml(h)}</th>`;
-        });
-        headerHTML += "</tr>";
-        head.innerHTML = headerHTML;
-        
-        if (diffFormatingList.includes(datasetKey)){
-            //build rows with color formatting only on Diff columns
-            
-            data.rows.forEach(row => {
-                let rowHTML = "<tr>";
-
-                row.forEach((cell, cellIndex) => {
-                    let style = "";
-                    const cleaned = cleanCell(cell)
-                    
-                    // Only apply color formatting to columns with "Diff" in the header
-                    const columnHeader = data.headers[cellIndex] || "";
-                    if (columnHeader.includes("Diff")) {
-                        // Convert to number if possible
-                        const num = parseFloat(cell);
-
-                        if (!isNaN(num)) {
-                            if (num < 0) {
-                                style = 'style="color: #00b300; font-weight: bold;"';   // lush green
-                            } else if (num > 0) {
-                                style = 'style="color: #cc0000; font-weight: bold;"';   // bold red
-                            } 
-                        }
-                    }
-
-                    rowHTML += `<td ${style}>${escapeHtml(cleaned)}</td>`;
-                });
-
-                rowHTML += "</tr>";
-                body.innerHTML += rowHTML;
-            });
-        } else {
-        // Build the rows
-        data.rows.forEach(row => {
-            let rowHTML = "<tr>";
-            row.forEach(cell => {
-                rowHTML += `<td>${escapeHtml(String(cell))}</td>`;
-            });
-            rowHTML += "</tr>";
-            body.innerHTML += rowHTML;
-        });
-        }
-    }
-
-    function setViewSelector() {
-        try {
-          localStorage.setItem('prixFuelviewSelector', document.getElementById('viewSelector').value || '');
-          } catch (e) {}
-    }
-
-    // 4️⃣ Bind dropdown change event
-    document.getElementById("viewSelector").addEventListener("change", async function () {
-        await renderTable(this.value);
-        setViewSelector(this.value);
+  // Recherche dans les données de la période affichée
+  function searchedRows() {
+    const terms = foldText($('fSearch').value).split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return data.rows;
+    return data.rows.filter(row => {
+      const haystack = foldText(row.join(' '));
+      return terms.every(t => haystack.includes(t));
     });
+  }
 
-    (async function init(){
-      try {
-        // Restore last selected view from localStorage
-        const last = localStorage.getItem('prixFuelviewSelector');
-        const viewToLoad = last || 'globalJour';
-        
-        // Set the selector to the saved value
-        document.getElementById('viewSelector').value = viewToLoad;
-        
-        // Render the selected view (data will load on demand)
-        await renderTable(viewToLoad);
-        
-      } catch (e) {
-        alert('Erreur de chargement: ' + e.message);
-      }
-    })();
+  function cellHtml(value, column) {
+    if (value === null || value === undefined) return '<td></td>';
+    if (column.diff) {
+      const num = parseFloat(value);
+      if (isNaN(num) || num === 0) return '<td></td>';
+      return `<td class="${num < 0 ? 'diff-neg' : 'diff-pos'}">${escapeHtml(value)}</td>`;
+    }
+    return `<td>${escapeHtml(value)}</td>`;
+  }
 
+  function periodLabel() {
+    if (data.rows.length === 0) return '';
+    const idx = key => data.columns.findIndex(c => c.key === key);
+    const dateIdx = idx('Date');
+    const pad = v => String(v).padStart(2, '0');
+    const labels = data.rows.map(r => {
+      if (dateIdx >= 0) return r[dateIdx];
+      const year = r[idx('Annee')];
+      if (idx('Semaine') >= 0) return `${year}-S${pad(r[idx('Semaine')])}`;
+      if (idx('Mois') >= 0) return `${year}-${pad(r[idx('Mois')])}`;
+      return String(year);
+    });
+    const sorted = Array.from(new Set(labels)).sort();
+    const first = sorted[0], last = sorted[sorted.length - 1];
+    const range = first === last ? first : `${first} au ${last}`;
+    return data.totalPages > 1 ? `${range} — page ${data.page + 1} de ${data.totalPages}` : range;
+  }
 
+  function render() {
+    const rows = searchedRows();
+    const pages = Math.max(1, Math.ceil(rows.length / ROWS_PER_PAGE));
+    rowPage = Math.min(rowPage, pages - 1);
+    const start = rowPage * ROWS_PER_PAGE;
+    const visible = rows.slice(start, start + ROWS_PER_PAGE);
+
+    $('tblHead').innerHTML = '<tr>' + data.columns.map(c => `<th>${escapeHtml(c.label)}</th>`).join('') + '</tr>';
+    // Une seule écriture dans le DOM (l'ancien innerHTML += par ligne était très lent)
+    $('tblBody').innerHTML = visible.length
+      ? visible.map(row => '<tr>' + row.map((v, i) => cellHtml(v, data.columns[i])).join('') + '</tr>').join('')
+      : `<tr><td colspan="${data.columns.length || 1}">Aucune donnée pour ces filtres.</td></tr>`;
+
+    $('periodInfo').textContent = periodLabel();
+    $('btnOlder').disabled = periodPage + 1 >= data.totalPages;
+    $('btnNewer').disabled = periodPage === 0;
+    $('btnPrevRows').disabled = rowPage === 0;
+    $('btnNextRows').disabled = rowPage >= pages - 1;
+    $('rowInfo').textContent = rows.length
+      ? `Lignes ${start + 1} à ${start + visible.length} de ${rows.length}`
+      : '';
+  }
+
+  // Tout changement de filtre revient à la période la plus récente
+  function reload() {
+    periodPage = 0;
+    saveFilters();
+    load();
+  }
+
+  ['fType', 'fPeriode', 'fVille', 'fDate'].forEach(id => $(id).addEventListener('change', reload));
+  $('fRegion').addEventListener('change', () => { fillVilles(); reload(); });
+  $('fSearch').addEventListener('input', () => { rowPage = 0; render(); });
+  $('btnReset').addEventListener('click', () => {
+    $('fRegion').value = '';
+    fillVilles();
+    $('fVille').value = '';
+    $('fDate').value = '';
+    $('fSearch').value = '';
+    reload();
+  });
+  $('btnOlder').addEventListener('click', () => { periodPage++; load(); });
+  $('btnNewer').addEventListener('click', () => { periodPage--; load(); });
+  $('btnPrevRows').addEventListener('click', () => { rowPage--; render(); });
+  $('btnNextRows').addEventListener('click', () => { rowPage++; render(); });
+
+  (async function init() {
+    try {
+      lieux = await fetchJson('/api/prixFuel/filtres');
+      fillSelect($('fRegion'), uniqueSorted(lieux.map(l => l.region)), 'Toutes les régions');
+      fillVilles();
+    } catch (e) {
+      alert('Erreur de chargement des filtres: ' + e.message);
+    }
+    restoreFilters();
+    load();
+  })();
 </script>
 
 </body>

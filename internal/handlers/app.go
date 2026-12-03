@@ -111,6 +111,8 @@ func App(mux *http.ServeMux, database *sql.DB) {
 	mux.Handle("GET /api/transactions/allTransactions", requireLogin(http.HandlerFunc(transactionsAllHandler)))
 	mux.Handle("GET /api/transactions/sync-status", requireLogin(http.HandlerFunc(syncStatusHandler)))
 	mux.Handle("GET /api/petrolieres/allPetrolieres", requireLogin(http.HandlerFunc(petrolieresAllHandler)))
+	mux.Handle("GET /api/prixFuel/data", requireLogin(http.HandlerFunc(prixFuelDataHandler)))
+	mux.Handle("GET /api/prixFuel/filtres", requireLogin(http.HandlerFunc(prixFuelFiltresHandler)))
 	mux.Handle("GET /api/prixFuel/globalJour", requireLogin(http.HandlerFunc(prixFuelGlobalJourHandler)))
 	mux.Handle("GET /api/prixFuel/globalSemaine", requireLogin(http.HandlerFunc(prixFuelGlobalSemaineHandler)))
 	mux.Handle("GET /api/prixFuel/diffJour", requireLogin(http.HandlerFunc(prixFuelDiffJourHandler)))

@@ -38,6 +38,8 @@
   }
   .bulletin-page .controls > label { margin: 0; }
   .bulletin-page .controls select { width: auto; min-width: 190px; }
+  .bulletin-page .controls #scoreFilter { min-width: 140px; }
+  .bulletin-page .controls #searchFilter { width: 220px; margin: 0; }
   .bulletin-page .controls > div {
     display: flex;
     flex-direction: row;
@@ -119,6 +121,16 @@
   <select id="companyFilter"></select>
   <label for="assignationFilter">Assignation</label>
   <select id="assignationFilter"></select>
+  <input type="search" id="searchFilter" placeholder="Rechercher un nom…" aria-label="Rechercher un chauffeur">
+  <label for="scoreFilter">Score</label>
+  <select id="scoreFilter" title="Selon la semaine la plus récente affichée">
+    <option value="__ALL__">Tous les scores</option>
+    <option value="low">&lt; 70</option>
+    <option value="b70">70 – 79,99</option>
+    <option value="b80">80 – 89,99</option>
+    <option value="b90">90 +</option>
+    <option value="empty">Vide</option>
+  </select>
   <button type="button" id="exportExcel">Exporter en Excel</button>
 
   <div class="tabs">
@@ -341,6 +353,8 @@ let state = {
   view: getCookie("bulletin_view") === "history" ? "history" : "recent",
   compagnie: getCookie("bulletin_compagnie") || "__ALL__",
   assignation: getCookie("bulletin_assignation") || "__ALL__",
+  score: getCookie("bulletin_score") || "__ALL__",
+  search: "", // volontairement non mémorisée
 display: getCookie("bulletin_display") === "chart" ? "chart" : "table"
 };
  
@@ -427,11 +441,29 @@ function rowsForCompany(data) {
   );
 }
 
-// Chauffeurs visibles : compagnie ET assignation choisies.
+// Minuscules sans accents, pour que "helene" trouve "Hélène".
+function foldText(s) {
+  return String(s ?? "").normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+}
+
+// Chauffeurs visibles : compagnie, assignation, recherche ET palier de score.
+// Le palier s'applique à la semaine la plus récente affichée.
 function filterRows(data) {
-  return rowsForCompany(data).filter(c =>
-    state.assignation === "__ALL__" || assignationOf(c) === state.assignation
-  );
+  const terms = foldText(state.search).split(/\s+/).filter(Boolean);
+  const lastWeek = data.semaines[data.semaines.length - 1];
+
+  return rowsForCompany(data).filter(c => {
+    if (state.assignation !== "__ALL__" && assignationOf(c) !== state.assignation) return false;
+
+    const haystack = foldText(`${c.nom} ${assignationOf(c)}`);
+    if (!terms.every(t => haystack.includes(t))) return false;
+
+    if (state.score !== "__ALL__") {
+      const cell = c.scores[lastWeek];
+      if (scoreClass(cell ? cell.value : null) !== state.score) return false;
+    }
+    return true;
+  });
 }
 
 function populateAssignationFilter(data) {
@@ -607,18 +639,26 @@ function renderChart(data, rows) {
   });
 }
  
+let currentData = null; // dernières données chargées (la recherche ne recharge pas le serveur)
+
+// Affiche le tableau ou le graphique à partir des données déjà chargées.
+function applyView(data) {
+  render(data);
+
+  // Le graphique a besoin des mêmes lignes filtrées (et triées, l'ordre
+  // n'a pas d'importance pour lui) que le tableau.
+  const rows = filterRows(data);
+
+  document.getElementById("tableWrap").style.display = state.display === "table" ? "" : "none";
+  document.getElementById("chartWrap").style.display = state.display === "chart" ? "block" : "none";
+
+  if (state.display === "chart") renderChart(data, rows);
+}
+
 function refresh() {
   loadData().then(data => {
-    render(data);
- 
-    // Le graphique a besoin des mêmes lignes filtrées (et triées, l'ordre
-    // n'a pas d'importance pour lui) que le tableau.
-    const rows = filterRows(data);
-
-    document.getElementById("tableWrap").style.display = state.display === "table" ? "" : "none";
-    document.getElementById("chartWrap").style.display = state.display === "chart" ? "block" : "none";
- 
-    if (state.display === "chart") renderChart(data, rows);
+    currentData = data;
+    applyView(data);
   }).catch(err => {
     document.getElementById("tableWrap").innerHTML =
       `<div class="empty-state">Erreur de chargement des données.</div>`;
@@ -639,6 +679,20 @@ document.getElementById("assignationFilter").addEventListener("change", e => {
   sortCol = null;
   refresh();
 });
+
+document.getElementById("searchFilter").addEventListener("input", e => {
+  state.search = e.target.value;
+  if (currentData) applyView(currentData);
+});
+
+document.getElementById("scoreFilter").addEventListener("change", e => {
+  state.score = e.target.value;
+  setCookie("bulletin_score", state.score);
+  if (currentData) applyView(currentData);
+});
+
+document.getElementById("scoreFilter").value = state.score;
+state.score = document.getElementById("scoreFilter").value || "__ALL__";
 
 // Export Excel (.xlsx) du tableau tel qu'affiché (filtres, tri et semaines courants),
 // avec les couleurs des paliers de notes.
