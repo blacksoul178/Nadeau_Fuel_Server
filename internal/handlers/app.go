@@ -47,6 +47,7 @@ var tplTaux = parsePageTemplate("taux.html")
 var tplPeages = parsePageTemplate("peages.html")
 var tplCamionsBroker = parsePageTemplate("camionsBroker.html")
 var tplbulletin = parsePageTemplate("bulletin.html")
+var tplIftaAssurances = parsePageTemplate("iftaAssurances.html")
 
 // super user
 var tplTransactions = parsePageTemplate("transactions.html")
@@ -78,6 +79,7 @@ func App(mux *http.ServeMux, database *sql.DB) {
 	mux.HandleFunc("/vehicules", requireLogin(vehiculesHandler))
 	mux.HandleFunc("/taux", requireLogin(tauxHandler))
 	mux.HandleFunc("/bulletin", requireLogin(bulletinHandler))
+	mux.HandleFunc("/iftaAssurances", requireLogin(iftaAssurancesHandler)) // reports, admin, superuser
 	//Super User pages routes
 	mux.HandleFunc("/transactions", requireLogin(transactionsHandler))
 	mux.HandleFunc("/petrolieres", requireLogin(petrolieresHandler))
@@ -106,6 +108,7 @@ func App(mux *http.ServeMux, database *sql.DB) {
 	mux.Handle("GET /api/taux/allWeek", requireLogin(http.HandlerFunc(tauxAllWeekHandler)))
 	mux.Handle("GET /api/bulletin/monthly", requireLogin(http.HandlerFunc(bulletinMonthlyHandler)))
 	mux.Handle("GET /api/bulletin/all", requireLogin(http.HandlerFunc(bulletinAllHandler)))
+	mux.Handle("GET /api/ifta/millage", requireLogin(http.HandlerFunc(iftaMillageHandler)))
 
 	//Get API Super Users
 	mux.Handle("GET /api/transactions/allTransactions", requireLogin(http.HandlerFunc(transactionsAllHandler)))

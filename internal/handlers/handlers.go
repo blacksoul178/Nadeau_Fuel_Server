@@ -89,7 +89,7 @@ func makePageData(session *SessionInfo, csrfToken string) map[string]interface{}
 
 func isReportsAllowedPath(path string) bool {
 	switch path {
-	case "/home", "/logout", "/bulletin", "/api/bulletin/monthly", "/api/bulletin/all":
+	case "/home", "/logout", "/bulletin", "/api/bulletin/monthly", "/api/bulletin/all", "/iftaAssurances", "/api/ifta/millage":
 		return true
 	default:
 		return false
@@ -246,6 +246,7 @@ func homeHandler(w http.ResponseWriter, r *http.Request) {
 		"Role":        session.Role,
 		"IsAdmin":     session.Role == "admin",
 		"IsSuperUser": session.Role == "superuser",
+		"IsReports":   session.Role == "reports",
 		"CSRFToken":   token,
 	}
 

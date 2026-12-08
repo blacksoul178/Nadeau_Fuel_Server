@@ -1,6 +1,9 @@
 {{define "pageTabs"}}
 <nav class="tabs">
     <a href="/bulletin" class="tab">Bulletin</a>
+    {{ if or .IsReports .IsAdmin .IsSuperUser }}
+    <a href="/iftaAssurances" class="tab">IFTA Assurances</a>
+    {{ end }}
     {{ if not .IsReports }}
     <a href="/chauffeurs" class="tab">Chauffeurs</a>
     <a href="/cartes" class="tab">Cartes</a>

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fuel'O'Matic - IFTA Assurances</title>
+<link rel="stylesheet" href="/assets/style.css">
+<style>
+  .ifta-page table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
+  .ifta-page th, .ifta-page td { border: 1px solid #04070c; padding: 8px 10px; }
+  .ifta-page th { background: #464444; }
+  .ifta-page tbody tr:nth-child(odd) { background: #2a2a2a; }
+  .ifta-page tbody tr:nth-child(even) { background: #3a3a3a; }
+  .ifta-page tbody tr:hover { background: #4a6fa5; }
+  .ifta-page td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .ifta-page #summary tbody tr { cursor: pointer; }
+  .ifta-page #summary tbody tr.selected { background: #2f5d8f; }
+  .ifta-page .warn { color: #ffb454; font-weight: 700; }
+  .ifta-page .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  .ifta-page .controls label { margin: 0; }
+  .ifta-page .controls select, .ifta-page .controls input { width: auto; margin: 0; }
+  .ifta-page .note { color: #d1d5db; font-size: 14px; margin: 8px 0 12px; }
+</style>
+</head>
+<body class="ifta-page">
+{{template "header" .}}
+<main class="container">
+  <h2>IFTA Assurances — Kilométrage mensuel</h2>
+  <div class="controls">
+    <button type="button" id="exportExcel">Exporter en Excel</button>
+  </div>
+  <div class="note">Les totaux incluent seulement les camions au statut « OK ». Cliquer sur un mois pour voir le détail.</div>
+  <div id="summary">Chargement…</div>
+
+  <div id="detailSection" hidden>
+    <h3 id="detailTitle"></h3>
+    <div class="controls">
+      <label for="f-ifta">IFTA</label>
+      <select id="f-ifta">
+        <option value="">Tous</option>
+        <option value="oui">IFTA</option>
+        <option value="non">Non IFTA</option>
+        <option value="inconnu">Inconnu</option>
+      </select>
+      <label for="f-statut">Statut</label>
+      <select id="f-statut">
+        <option value="">Tous</option>
+        <option value="OK">OK</option>
+        <option value="verifier">À vérifier</option>
+        <option value="AUCUNE_DONNEE">Aucune donnée</option>
+      </select>
+      <input type="search" id="f-camion" placeholder="Camion…" aria-label="Rechercher un camion">
+    </div>
+    <div id="detail"></div>
+  </div>
+</main>
+
+<script src="/assets/exceljs.min.js"></script>
+<script>
+const MOIS = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
+const STATUTS = { OK: "OK", AUCUNE_DONNEE: "Aucune donnée", ANOMALIE: "Anomalie", ERREUR: "Erreur" };
+
+let rows = [];
+let totals = [];
+let selected = null;
+
+const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const nf = v => v === null || v === undefined ? "—" : Math.round(v).toLocaleString("fr-CA");
+const moisLabel = m => `${MOIS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
+const iftaKey = r => r.isIfta === true ? "oui" : r.isIfta === false ? "non" : "inconnu";
+const iftaLabel = r => ({ oui: "Oui", non: "Non", inconnu: "Inconnu" })[iftaKey(r)];
+const aVerifier = r => r.statut === "ANOMALIE" || r.statut === "ERREUR";
+
+function computeTotals() {
+  const map = new Map();
+  rows.forEach(r => {
+    if (!map.has(r.mois)) {
+      map.set(r.mois, { mois: r.mois, km: { oui: 0, non: 0, inconnu: 0 }, nb: { oui: 0, non: 0, inconnu: 0 }, verifier: 0 });
+    }
+    const t = map.get(r.mois);
+    if (aVerifier(r)) t.verifier++;
+    if (r.statut !== "OK") return;
+    t.km[iftaKey(r)] += r.km;
+    t.nb[iftaKey(r)]++;
+  });
+  return Array.from(map.values()).sort((a, b) => b.mois.localeCompare(a.mois));
+}
+
+function summaryValues(t) {
+  return [
+    t.km.oui, t.nb.oui, t.km.non, t.nb.non, t.km.inconnu, t.nb.inconnu,
+    t.km.oui + t.km.non + t.km.inconnu, t.verifier
+  ];
+}
+const SUMMARY_HEADERS = ["Km IFTA", "Camions IFTA", "Km non IFTA", "Camions non IFTA", "Km inconnu", "Camions inconnus", "Km total", "À vérifier"];
+
+function renderSummary() {
+  const el = document.getElementById("summary");
+  if (totals.length === 0) { el.textContent = "Aucune donnée importée."; return; }
+  const body = totals.map(t => {
+    const cells = summaryValues(t).map((v, i) =>
+      `<td class="num${i === 7 && v > 0 ? " warn" : ""}">${nf(v)}</td>`).join("");
+    return `<tr data-mois="${escapeHtml(t.mois)}" class="${t.mois === selected ? "selected" : ""}"><td>${escapeHtml(moisLabel(t.mois))}</td>${cells}</tr>`;
+  }).join("");
+  el.innerHTML = `<table><thead><tr><th>Mois</th>${SUMMARY_HEADERS.map(h => `<th>${h}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>`;
+  el.querySelectorAll("tbody tr").forEach(tr => tr.addEventListener("click", () => {
+    selected = tr.dataset.mois;
+    renderSummary();
+    renderDetail();
+  }));
+}
+
+function renderDetail() {
+  const ifta = document.getElementById("f-ifta").value;
+  const statut = document.getElementById("f-statut").value;
+  const camion = document.getElementById("f-camion").value.trim().toLowerCase();
+  const list = rows.filter(r => r.mois === selected
+    && (!ifta || iftaKey(r) === ifta)
+    && (!statut || (statut === "verifier" ? aVerifier(r) : r.statut === statut))
+    && (!camion || r.vehicleNo.toLowerCase().includes(camion)));
+
+  document.getElementById("detailSection").hidden = false;
+  document.getElementById("detailTitle").textContent = `Détail — ${moisLabel(selected)} (${list.length} camions)`;
+  document.getElementById("detail").innerHTML = `<table>
+    <thead><tr><th>Camion</th><th>IFTA</th><th>Odomètre début</th><th>Odomètre fin</th><th>Km</th><th>Statut</th></tr></thead>
+    <tbody>${list.map(r => `<tr>
+      <td>${escapeHtml(r.vehicleNo)}</td><td>${iftaLabel(r)}</td>
+      <td class="num">${nf(r.odoDebutKm)}</td><td class="num">${nf(r.odoFinKm)}</td><td class="num">${nf(r.km)}</td>
+      <td class="${aVerifier(r) ? "warn" : ""}">${escapeHtml(STATUTS[r.statut] || r.statut)}</td>
+    </tr>`).join("")}</tbody></table>`;
+}
+
+async function exportExcel() {
+  if (totals.length === 0) { alert("Aucune donnée à exporter."); return; }
+  const wb = new ExcelJS.Workbook();
+
+  const sommaire = wb.addWorksheet("Sommaire");
+  sommaire.columns = ["Mois", ...SUMMARY_HEADERS].map(h => ({ header: h, width: 18 }));
+  totals.forEach(t => sommaire.addRow([moisLabel(t.mois), ...summaryValues(t).map(Math.round)]));
+
+  const detail = wb.addWorksheet("Détail");
+  detail.columns = ["Mois", "Camion", "IFTA", "Odomètre début", "Odomètre fin", "Km", "Statut"].map(h => ({ header: h, width: 16 }));
+  rows.forEach(r => detail.addRow([r.mois, r.vehicleNo, iftaLabel(r), r.odoDebutKm, r.odoFinKm, r.km, STATUTS[r.statut] || r.statut]));
+
+  [sommaire, detail].forEach(ws => {
+    ws.getRow(1).font = { bold: true };
+    ws.views = [{ state: "frozen", ySplit: 1 }];
+  });
+  detail.autoFilter = "A1:G1";
+
+  const buf = await wb.xlsx.writeBuffer();
+  const url = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `ifta_assurances_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById("exportExcel").addEventListener("click", exportExcel);
+["f-ifta", "f-statut", "f-camion"].forEach(id =>
+  document.getElementById(id).addEventListener("input", renderDetail));
+
+fetch("/api/ifta/millage", { headers: { "Accept": "application/json" } })
+  .then(res => { if (!res.ok) throw new Error("HTTP " + res.status); return res.json(); })
+  .then(data => { rows = data; totals = computeTotals(); renderSummary(); })
+  .catch(err => {
+    document.getElementById("summary").textContent = "Erreur de chargement des données.";
+    console.error(err);
+  });
+</script>
+</body>
+</html>
